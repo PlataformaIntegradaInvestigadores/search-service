@@ -3,11 +3,13 @@ import os
 import re
 import time
 
-import langdetect
 import numpy as np
-from deep_translator import GoogleTranslator
 from nltk.corpus import stopwords
 from sentence_transformers import SentenceTransformer
+
+from apps.search_engine.application.utils.query_translation import (
+    get_query_translator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,7 @@ class TextVectorizerService:
             self.scibert_model = SentenceTransformer(self.scibert_model_path)
 
             # Initialize translator
-            self.translator = GoogleTranslator(source="auto", target="en")
+            self.translator = get_query_translator()
 
             # Load stopwords
             self.stop_words = set(stopwords.words("english"))
@@ -50,24 +52,9 @@ class TextVectorizerService:
 
     def detect_language(self, text: str) -> str:
         """Detect the language of input text"""
-        try:
-            text_lower = text.lower()
-            words = text_lower.split()
-            spanish_stopwords = set(stopwords.words("spanish"))
-
-            # Check for Spanish words first
-            if any(word in spanish_stopwords for word in words):
-                logger.info("Spanish word(s) detected, treating as Spanish")
-                return "es"
-
-            # Use langdetect for other languages
-            lang = langdetect.detect(text)
-            logger.info(f"Detected language: {lang}")
-            return lang
-
-        except Exception as e:
-            logger.warning(f"Language detection error: {e}. Using 'es' as default")
-            return "es"
+        lang = self.translator.detect_language(text)
+        logger.info(f"Detected language: {lang}")
+        return lang
 
     def clean_text(self, text: str) -> str:
         """Clean and normalize text"""
@@ -91,7 +78,8 @@ class TextVectorizerService:
                 translation_start = time.time()
                 translated_text = self.translator.translate(text)
                 translation_time = time.time() - translation_start
-                was_translated = True
+                # translate() returns the text unchanged when the model is missing.
+                was_translated = translated_text != text
                 logger.info(f"Translated from {detected_lang} to {target_lang}")
                 return translated_text, was_translated, translation_time
             else:

@@ -3,8 +3,8 @@ translate_text, generate_embedding y el flujo completo vectorize_text.
 
 El servicio es un singleton por proceso (_instance/_initialized a nivel de
 clase), asi que cada test resetea ese estado y mockea SentenceTransformer,
-GoogleTranslator y nltk.corpus.stopwords antes de instanciar, para no cargar
-el modelo real de 421MB ni pegarle a red (traduccion/deteccion de idioma)."""
+el traductor local y nltk.corpus.stopwords antes de instanciar, para no
+cargar el modelo real de 421MB ni el de traduccion."""
 
 from unittest.mock import MagicMock, patch
 
@@ -26,14 +26,12 @@ class VectorizerTestCase(SimpleTestCase):
         TextVectorizerService._initialized = False
 
         self.st_patcher = patch(f"{MODULE}.SentenceTransformer")
-        self.translator_patcher = patch(f"{MODULE}.GoogleTranslator")
+        self.translator_patcher = patch(f"{MODULE}.get_query_translator")
         self.stopwords_patcher = patch(f"{MODULE}.stopwords")
-        self.langdetect_patcher = patch(f"{MODULE}.langdetect")
 
         self.mock_st_cls = self.st_patcher.start()
         self.mock_translator_cls = self.translator_patcher.start()
         self.mock_stopwords = self.stopwords_patcher.start()
-        self.mock_langdetect = self.langdetect_patcher.start()
 
         self.mock_model = MagicMock()
         self.mock_model.encode.return_value = np.array([0.1, 0.2, 0.3])
@@ -41,6 +39,7 @@ class VectorizerTestCase(SimpleTestCase):
 
         self.mock_translator = MagicMock()
         self.mock_translator.translate.return_value = "translated text"
+        self.mock_translator.detect_language.return_value = "es"
         self.mock_translator_cls.return_value = self.mock_translator
 
         def stopwords_words(lang):
@@ -53,7 +52,6 @@ class VectorizerTestCase(SimpleTestCase):
         self.addCleanup(self.st_patcher.stop)
         self.addCleanup(self.translator_patcher.stop)
         self.addCleanup(self.stopwords_patcher.stop)
-        self.addCleanup(self.langdetect_patcher.stop)
         self.addCleanup(self._reset_singleton)
 
     def _reset_singleton(self):
@@ -66,7 +64,7 @@ class TestInitialization(VectorizerTestCase):
         service = TextVectorizerService()
 
         self.mock_st_cls.assert_called_once_with(service.scibert_model_path)
-        self.mock_translator_cls.assert_called_once_with(source="auto", target="en")
+        self.mock_translator_cls.assert_called_once_with()
         self.assertEqual(service.stop_words, {"the", "is", "a"})
 
     def test_es_singleton(self):
@@ -98,35 +96,19 @@ class TestCleanText(VectorizerTestCase):
 
 
 class TestDetectLanguage(VectorizerTestCase):
-    def test_detecta_espanol_por_stopwords(self):
+    def test_delega_en_el_traductor_local(self):
         service = TextVectorizerService()
 
         result = service.detect_language("el gato come")
 
         self.assertEqual(result, "es")
-        self.mock_langdetect.detect.assert_not_called()
-
-    def test_usa_langdetect_si_no_hay_stopwords_espanolas(self):
-        service = TextVectorizerService()
-        self.mock_langdetect.detect.return_value = "en"
-
-        result = service.detect_language("the cat eats")
-
-        self.assertEqual(result, "en")
-
-    def test_error_retorna_es_por_defecto(self):
-        service = TextVectorizerService()
-        self.mock_langdetect.detect.side_effect = RuntimeError("boom")
-
-        result = service.detect_language("xyz")
-
-        self.assertEqual(result, "es")
+        self.mock_translator.detect_language.assert_called_once_with("el gato come")
 
 
 class TestTranslateText(VectorizerTestCase):
     def test_no_traduce_si_ya_esta_en_idioma_destino(self):
         service = TextVectorizerService()
-        self.mock_langdetect.detect.return_value = "en"
+        self.mock_translator.detect_language.return_value = "en"
 
         text, was_translated, elapsed = service.translate_text("the cat eats", "en")
 
@@ -144,6 +126,15 @@ class TestTranslateText(VectorizerTestCase):
         self.assertTrue(was_translated)
         self.assertGreaterEqual(elapsed, 0)
         self.mock_translator.translate.assert_called_once_with("el gato come")
+
+    def test_sin_modelo_de_traduccion_no_marca_el_texto_como_traducido(self):
+        service = TextVectorizerService()
+        self.mock_translator.translate.return_value = "el gato come"
+
+        text, was_translated, _ = service.translate_text("el gato come", "en")
+
+        self.assertEqual(text, "el gato come")
+        self.assertFalse(was_translated)
 
     def test_error_de_traduccion_retorna_texto_original(self):
         service = TextVectorizerService()
@@ -190,7 +181,7 @@ class TestVectorizeText(VectorizerTestCase):
 
     def test_sin_traduccion_ni_limpieza(self):
         service = TextVectorizerService()
-        self.mock_langdetect.detect.return_value = "en"
+        self.mock_translator.detect_language.return_value = "en"
 
         result = service.vectorize_text(
             "The Cat, Eats!", translate_to_english=False, clean_text=False
@@ -201,7 +192,7 @@ class TestVectorizeText(VectorizerTestCase):
 
     def test_no_traduce_si_ya_es_ingles(self):
         service = TextVectorizerService()
-        self.mock_langdetect.detect.return_value = "en"
+        self.mock_translator.detect_language.return_value = "en"
 
         result = service.vectorize_text("the cat eats")
 

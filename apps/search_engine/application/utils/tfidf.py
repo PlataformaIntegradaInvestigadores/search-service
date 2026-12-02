@@ -4,12 +4,14 @@ from string import punctuation
 import nltk
 import pandas as pd
 import spacy
-from deep_translator import GoogleTranslator
 from keybert import KeyBERT
-from langdetect import detect
 from nltk.corpus import stopwords
 from sklearn.feature_extraction.text import TfidfVectorizer
 from unidecode import unidecode
+
+from apps.search_engine.application.utils.query_translation import (
+    get_query_translator,
+)
 
 nltk.download("stopwords")
 
@@ -41,7 +43,7 @@ class Model:
         self.model = self.load_model(type)
         self.nlp = self.get_nlp()
         self.kw_model = self.get_kw_model()
-        self.translator = GoogleTranslator(source="auto", target="en")
+        self.translator = get_query_translator()
 
     def load_model(self, model_type: str):
         try:
@@ -62,10 +64,7 @@ class Model:
             raise Exception(f"Error while loading model: {str(e)}") from e
 
     def detect_language(self, text):
-        try:
-            return detect(text)
-        except Exception:
-            return "es"
+        return self.translator.detect_language(text)
 
     def clean_text(self, text):
         text = unidecode(text.lower())
