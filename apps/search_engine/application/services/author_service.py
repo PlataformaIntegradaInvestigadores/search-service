@@ -6,6 +6,9 @@ from apps.search_engine.application.utils.tfidf import Model
 from apps.search_engine.domain.entities.author import Author
 from apps.search_engine.domain.repositories.author_repository import AuthorRepository
 
+# Candidates checked against Neo4j per query while looking for existing authors.
+AUTHOR_LOOKUP_BATCH = 200
+
 
 class AuthorService(AuthorRepository):
 
@@ -37,36 +40,60 @@ class AuthorService(AuthorRepository):
             raise ValueError(f"Error finding total authors: {e}") from e
 
     def find_most_relevant_authors_by_topic(self, topic: str, authors_number: int):
+        """The ``authors_number`` best authors for ``topic`` that exist in Neo4j.
+
+        The TF-IDF index mixes article and author documents and is only rebuilt
+        on demand, so many of its IDs are articles or authors no longer in the
+        graph. Taking its top N and dropping those afterwards returned 2-3 of 10
+        authors; the ranking is walked until N existing authors are found.
+        """
         try:
             m = Model("author")
 
             # Primero intentar con la query completa
-            authors = m.get_most_relevant_docs_by_topic_v2(topic, authors_number)
+            scores = m.get_most_relevant_docs_by_topic_v2(topic, None)
 
             # Si no hay resultados, intentar con términos individuales
-            if authors.empty:
-                terms = topic.split()
-                all_authors = []
-
-                for term in terms:
-                    term_authors = m.get_most_relevant_docs_by_topic_v2(
-                        term, authors_number
-                    )
-                    if not term_authors.empty:
-                        all_authors.append(term_authors)
-
-                if all_authors:
-                    # Combinar resultados de términos individuales
-                    combined = pd.concat(all_authors)
+            if scores.empty:
+                term_scores = [
+                    m.get_most_relevant_docs_by_topic_v2(term, None)
+                    for term in topic.split()
+                ]
+                term_scores = [s for s in term_scores if not s.empty]
+                if term_scores:
                     # Agrupar por autor y sumar scores
-                    combined = combined.groupby(combined.index).sum()
-                    # Ordenar y limitar
-                    authors = combined.sort_values(ascending=False).head(authors_number)
+                    combined = pd.concat(term_scores)
+                    scores = combined.groupby(combined.index).sum()
 
-            return authors
+            if scores.empty:
+                return scores
+            scores = scores[scores > 0].sort_values(ascending=False)
+            return self._existing_authors(scores, authors_number)
 
         except Exception as e:
             raise Exception(f"Error finding most relevant authors by topic: {e}") from e
+
+    @staticmethod
+    def _existing_authors(scores: pd.Series, limit: int | None) -> pd.Series:
+        """The first ``limit`` entries of ``scores`` whose ID is an Author node."""
+        batch_size = max((limit or 0) * 5, AUTHOR_LOOKUP_BATCH)
+        ids = [str(index) for index in scores.index]
+        kept: list[int] = []
+        for start in range(0, len(ids), batch_size):
+            batch = ids[start : start + batch_size]
+            found, _ = db.cypher_query(
+                "MATCH (a:Author) WHERE a.scopus_id IN $ids RETURN a.scopus_id",
+                {"ids": batch},
+            )
+            existing = {row[0] for row in found}
+            kept.extend(
+                start + offset
+                for offset, author_id in enumerate(batch)
+                if author_id in existing
+            )
+            if limit and len(kept) >= limit:
+                break
+        return scores.iloc[kept[:limit] if limit else kept]
 
     def find_community(self, authors_ids: list[str]):
         try:

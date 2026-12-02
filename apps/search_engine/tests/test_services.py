@@ -348,37 +348,113 @@ class AuthorServiceTests(TestCase):
         self.assertEqual(community["size_nodes"], 2)
         self.assertEqual(community["size_links"], 1)
 
-    def test_find_most_relevant_authors_by_topic_returns_when_not_empty(self):
+    def _relevant_authors(self, scores, topic="ai", limit=5):
         mock_model = MagicMock()
-        import pandas as pd
-
-        mock_model.get_most_relevant_docs_by_topic_v2.return_value = pd.Series(
-            [0.5], index=["a1"]
-        )
+        if callable(scores):
+            mock_model.get_most_relevant_docs_by_topic_v2.side_effect = scores
+        else:
+            mock_model.get_most_relevant_docs_by_topic_v2.return_value = scores
         with patch(
             "apps.search_engine.application.services.author_service.Model",
             return_value=mock_model,
         ):
-            result = self.service.find_most_relevant_authors_by_topic("ai", 5)
-        self.assertFalse(result.empty)
+            result = self.service.find_most_relevant_authors_by_topic(topic, limit)
+        return result, mock_model
+
+    def test_find_most_relevant_authors_by_topic_returns_when_not_empty(self):
+        import pandas as pd
+
+        author = make_author()
+        result, model = self._relevant_authors(
+            pd.Series([0.5], index=[author.scopus_id])
+        )
+
+        self.assertEqual(list(result.index), [author.scopus_id])
+        model.get_most_relevant_docs_by_topic_v2.assert_called_once_with("ai", None)
 
     def test_find_most_relevant_authors_by_topic_falls_back_to_terms(self):
         import pandas as pd
 
-        mock_model = MagicMock()
+        author = make_author()
 
         def side_effect(term, n):
             if term == "smart grids":
                 return pd.Series(dtype=float)
-            return pd.Series([0.7], index=["a1"])
+            return pd.Series([0.7], index=[author.scopus_id])
 
-        mock_model.get_most_relevant_docs_by_topic_v2.side_effect = side_effect
-        with patch(
-            "apps.search_engine.application.services.author_service.Model",
-            return_value=mock_model,
+        result, _ = self._relevant_authors(side_effect, topic="smart grids")
+
+        self.assertEqual(list(result.index), [author.scopus_id])
+        self.assertAlmostEqual(result.iloc[0], 1.4)
+
+    def test_find_most_relevant_authors_skips_ids_missing_from_the_graph(self):
+        import pandas as pd
+
+        first, second, third = make_author(), make_author(), make_author()
+        article = make_article()
+        scores = pd.Series(
+            [0.9, 0.8, 0.7, 0.6, 0.5, 0.4],
+            index=[
+                "stale-1",
+                first.scopus_id,
+                article.scopus_id,
+                second.scopus_id,
+                "stale-2",
+                third.scopus_id,
+            ],
+        )
+
+        result, _ = self._relevant_authors(scores, limit=2)
+
+        self.assertEqual(list(result.index), [first.scopus_id, second.scopus_id])
+        self.assertEqual(list(result), [0.8, 0.6])
+
+    def test_find_most_relevant_authors_ignores_zero_scores(self):
+        import pandas as pd
+
+        author, unrelated = make_author(), make_author()
+        scores = pd.Series([0.3, 0.0], index=[author.scopus_id, unrelated.scopus_id])
+
+        result, _ = self._relevant_authors(scores)
+
+        self.assertEqual(list(result.index), [author.scopus_id])
+
+    def test_find_most_relevant_authors_without_scores_returns_empty(self):
+        import pandas as pd
+
+        result, _ = self._relevant_authors(
+            lambda term, n: pd.Series(dtype=float), topic="nada aqui"
+        )
+
+        self.assertTrue(result.empty)
+
+    def test_find_most_relevant_authors_stops_once_the_limit_is_met(self):
+        import pandas as pd
+
+        from apps.search_engine.application.services import author_service
+
+        authors = [make_author() for _ in range(3)]
+        scores = pd.Series(
+            [0.9, 0.8, 0.7, 0.6],
+            index=[a.scopus_id for a in authors] + ["stale"],
+        )
+
+        with (
+            patch.object(author_service, "AUTHOR_LOOKUP_BATCH", 2),
+            patch.object(
+                author_service.db,
+                "cypher_query",
+                wraps=author_service.db.cypher_query,
+            ) as query,
         ):
-            result = self.service.find_most_relevant_authors_by_topic("smart grids", 5)
-        self.assertFalse(result.empty)
+            result, _ = self._relevant_authors(scores, limit=None)
+            self.assertEqual(len(result), 3)
+            self.assertEqual(query.call_count, 2)
+            query.reset_mock()
+            result, _ = self._relevant_authors(scores, limit=1)
+
+        self.assertEqual(list(result.index), [authors[0].scopus_id])
+        self.assertEqual(query.call_count, 1)
 
     def test_find_most_relevant_authors_by_topic_wraps_errors(self):
         with patch(

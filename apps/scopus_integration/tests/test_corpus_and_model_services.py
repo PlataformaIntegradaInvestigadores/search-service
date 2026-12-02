@@ -74,6 +74,27 @@ class CorpusServiceTests(TestCase):
         for item in combined:
             self.assertIn("doc", item)
 
+    def test_get_combined_corpus_el_autor_usa_el_texto_de_sus_articulos(self):
+        db.cypher_query("""
+            CREATE (au:Author {scopus_id: "1"})
+            CREATE (ar:Article {scopus_id: "10", title: "Solar panels",
+                                abstract: "Photovoltaic yield"})
+            CREATE (sin:Article {scopus_id: "11", title: "Wind"})
+            CREATE (to:Topic {name: "Energy"})
+            CREATE (au)-[:WROTE]->(ar)
+            CREATE (au)-[:WROTE]->(sin)
+            CREATE (ar)-[:USES]->(to)
+            """)
+
+        combined = CorpusService().get_combined_corpus()
+
+        author_doc = next(item["doc"] for item in combined if item["doc_id"] == "1")
+        self.assertIn("Solar panels Photovoltaic yield", author_doc)
+        self.assertIn("Wind", author_doc)
+        self.assertIn("Energy", author_doc)
+        self.assertNotIn("title", author_doc)
+        self.assertNotIn("abstract", author_doc)
+
     def test_get_corpus_by_author_error_neo4j_se_envuelve(self):
         with patch(
             "apps.scopus_integration.application.services."
