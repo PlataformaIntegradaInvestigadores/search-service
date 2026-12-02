@@ -84,8 +84,11 @@ class CorpusService(CorpusRepository):
                 combined_data.append(article)
 
             for item in authors_data:
+                # Each article is a dict; iterating it would yield its keys, so
+                # every author document read "title abstract ..." and authors
+                # could only be found through their topics.
                 articles = [
-                    " ".join(safe_str(article_part) for article_part in article)
+                    safe_str(article["title"]) + " " + safe_str(article["abstract"])
                     for article in item["articles"]
                 ]
                 author = {
