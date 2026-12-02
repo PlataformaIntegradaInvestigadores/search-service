@@ -19,7 +19,7 @@ def _make_model(model_type="article", fake_model=None):
         ),
         patch("apps.search_engine.application.utils.tfidf.spacy.load"),
         patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
-        patch("apps.search_engine.application.utils.tfidf.GoogleTranslator"),
+        patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
     ):
         return Model(model_type)
 
@@ -41,7 +41,7 @@ class ModelLoadTests(SimpleTestCase):
             ),
             patch("apps.search_engine.application.utils.tfidf.spacy.load"),
             patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
-            patch("apps.search_engine.application.utils.tfidf.GoogleTranslator"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
         ):
             Model("article")
         opened_path = mocked_open.call_args[0][0]
@@ -59,7 +59,7 @@ class ModelLoadTests(SimpleTestCase):
             ),
             patch("apps.search_engine.application.utils.tfidf.spacy.load"),
             patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
-            patch("apps.search_engine.application.utils.tfidf.GoogleTranslator"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
         ):
             Model("topic")
         opened_path = mocked_open.call_args[0][0]
@@ -73,7 +73,7 @@ class ModelLoadTests(SimpleTestCase):
             ),
             patch("apps.search_engine.application.utils.tfidf.spacy.load"),
             patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
-            patch("apps.search_engine.application.utils.tfidf.GoogleTranslator"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
         ):
             with self.assertRaisesRegex(Exception, "nope"):
                 Model("article")
@@ -94,7 +94,7 @@ class ModelLoadTests(SimpleTestCase):
                 "apps.search_engine.application.utils.tfidf.spacy.load"
             ) as mock_spacy_load,
             patch("apps.search_engine.application.utils.tfidf.KeyBERT") as mock_keybert,
-            patch("apps.search_engine.application.utils.tfidf.GoogleTranslator"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
         ):
             Model("article")
             Model("article")
@@ -109,18 +109,11 @@ class ModelQueryProcessingTests(SimpleTestCase):
         self.model.kw_model = MagicMock()
         self.model.translator = MagicMock()
 
-    def test_detect_language_returns_detected_language(self):
-        with patch(
-            "apps.search_engine.application.utils.tfidf.detect", return_value="en"
-        ):
-            self.assertEqual(self.model.detect_language("hello"), "en")
+    def test_detect_language_delegates_to_the_local_translator(self):
+        self.model.translator.detect_language.return_value = "en"
 
-    def test_detect_language_defaults_to_spanish_on_error(self):
-        with patch(
-            "apps.search_engine.application.utils.tfidf.detect",
-            side_effect=Exception("boom"),
-        ):
-            self.assertEqual(self.model.detect_language(""), "es")
+        self.assertEqual(self.model.detect_language("hello"), "en")
+        self.model.translator.detect_language.assert_called_once_with("hello")
 
     def test_clean_text_strips_accents_and_punctuation(self):
         cleaned = self.model.clean_text("Café-Niño!")

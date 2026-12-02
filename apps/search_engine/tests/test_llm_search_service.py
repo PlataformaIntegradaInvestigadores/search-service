@@ -30,35 +30,15 @@ class QueryProcessorTests(SimpleTestCase):
     def setUp(self):
         self.processor = _make_processor()
 
-    def test_detect_language_flags_spanish_stopwords(self):
-        with patch(
-            "apps.search_engine.application.services.llm_search_service.stopwords.words",
-            return_value=["el", "la", "de"],
-        ):
-            lang = self.processor.detect_language("el gato negro")
-        self.assertEqual(lang, "es")
+    def test_detect_language_delegates_to_the_local_translator(self):
+        self.processor.translator.detect_language.return_value = "es"
 
-    def test_detect_language_uses_langdetect_when_not_spanish(self):
-        with (
-            patch(
-                "apps.search_engine.application.services.llm_search_service.stopwords.words",
-                return_value=["el", "la"],
-            ),
-            patch(
-                "apps.search_engine.application.services.llm_search_service.langdetect.detect",
-                return_value="fr",
-            ),
-        ):
-            lang = self.processor.detect_language("bonjour tout le monde")
-        self.assertEqual(lang, "fr")
+        lang = self.processor.detect_language("el gato negro")
 
-    def test_detect_language_defaults_to_spanish_on_error(self):
-        with patch(
-            "apps.search_engine.application.services.llm_search_service.stopwords.words",
-            side_effect=Exception("boom"),
-        ):
-            lang = self.processor.detect_language("text")
         self.assertEqual(lang, "es")
+        self.processor.translator.detect_language.assert_called_once_with(
+            "el gato negro"
+        )
 
     def test_clean_text_normalizes_whitespace(self):
         cleaned = self.processor.clean_text("Hello,   World!!")
@@ -271,8 +251,8 @@ class LLMSearchServiceTests(SimpleTestCase):
             ),
             patch("apps.search_engine.application.services.llm_search_service.KeyBERT"),
             patch(
-                "apps.search_engine.application.services.llm_search_service.GoogleTranslator"
-            ),
+                "apps.search_engine.application.services.llm_search_service.get_query_translator"
+            ) as mock_translator,
             patch(
                 "apps.search_engine.application.services.llm_search_service.QueryProcessor"
             ),
@@ -284,6 +264,7 @@ class LLMSearchServiceTests(SimpleTestCase):
         ):
             service.initialize_components()
         mock_download.assert_called_once_with("en_core_web_sm")
+        mock_translator.return_value.warm_up.assert_called_once_with()
 
     def test_initialize_components_wraps_spacy_errors(self):
         service = LLMSearchService.__new__(LLMSearchService)

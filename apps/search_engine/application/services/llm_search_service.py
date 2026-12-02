@@ -5,19 +5,22 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-import langdetect
 import numpy as np
 import ollama
 import pandas as pd
 import spacy
 import torch
-from deep_translator import GoogleTranslator
 from keybert import KeyBERT
 from neomodel import db
 from nltk.corpus import stopwords
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from apps.search_engine.application.utils.query_translation import (
+    QueryTranslator,
+    get_query_translator,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,7 @@ class QueryProcessor:
     def __init__(
         self,
         kw_model: KeyBERT,
-        translator: GoogleTranslator,
+        translator: QueryTranslator,
         scibert_model: SentenceTransformer,
     ):
         self.kw_model = kw_model
@@ -49,22 +52,9 @@ class QueryProcessor:
         self.stop_words = set(stopwords.words("english"))
 
     def detect_language(self, text: str) -> str:
-        try:
-            text_lower = text.lower()
-            words = text_lower.split()
-            spanish_stopwords = set(stopwords.words("spanish"))
-
-            if any(word in spanish_stopwords for word in words):
-                logger.info("Spanish word(s) detected, treating as Spanish")
-                return "es"
-
-            lang = langdetect.detect(text)
-            logger.info(f"Detected language: {lang}")
-            return lang
-
-        except Exception as e:
-            logger.warning(f"Language detection error: {e}. Using 'en' as default")
-            return "es"
+        lang = self.translator.detect_language(text)
+        logger.info(f"Detected language: {lang}")
+        return lang
 
     def clean_text(self, text: str) -> str:
         text = re.sub(r"[^\w\s]", " ", text)
@@ -373,7 +363,8 @@ class LLMSearchService:
             self.scibert_model = SentenceTransformer(self.scibert_model_path)
             keybert_model = SentenceTransformer(self.keybert_path)
             self.kw_model = KeyBERT(model=keybert_model)
-            self.translator = GoogleTranslator(source="auto", target="en")
+            self.translator = get_query_translator()
+            self.translator.warm_up()
 
             # Load embeddings to know the size we should use
             self.corpus_embeddings = np.load(self.embeddings_path)

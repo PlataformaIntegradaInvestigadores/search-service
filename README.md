@@ -91,6 +91,24 @@ Ver `.env.example`. Variables clave:
 | `MONGO_DB_HOST` / `MONGO_DB_NAME` / `MONGO_DB_USERNAME` / `MONGO_DB_PASSWORD` / `MONGO_DB_PORT` | Conexión a MongoDB |
 | `X_ELS_APIKEY` / `X_ELS_INSTTOKEN` / `X_ELS_AUTHTOKEN` | Credenciales de la API de Scopus |
 | `ADMIN_CENTINELA` / `PASSWORD_CENTINELA` | Superusuario inicial |
+| `QUERY_TRANSLATION_MODEL_DIR` | Modelo de traducción español → inglés (por defecto `/opt/models/opus-mt-es-en`, ya incluido en la imagen) |
+| `QUERY_TRANSLATION_THREADS` | Hilos de CPU por worker para traducir (por defecto `2`) |
+
+## Traducción de consultas
+
+Artículos y autores están indexados en inglés, así que las consultas en español se traducen antes de buscar. La traducción es local (`apps/search_engine/application/utils/query_translation.py`), sin servicios externos:
+
+- Modelo `Helsinki-NLP/opus-mt-es-en` convertido a CTranslate2 int8 (~80 MB, 15-50 ms por consulta en CPU). La imagen lo genera en `/opt/models`, fuera de `/app`, porque el servidor monta el checkout sobre `/app`.
+- Detección de idioma con lingua, limitada a inglés y español. Si la consulta incluye palabras funcionales españolas (`de`, `en`, `para`...) se trata como español, así que "deep learning en salud" también se traduce.
+- Los códigos con dígitos (`COVID-19`, `H1N1`) se conservan aunque el modelo los deforme.
+- Si el modelo no está (por ejemplo en desarrollo fuera de Docker), se busca con el texto original y se registra un error una sola vez. Para tenerlo en local:
+
+```bash
+# Fuera del repositorio: son ~80 MB.
+ct2-transformers-converter --model Helsinki-NLP/opus-mt-es-en --output_dir ~/models/opus-mt-es-en \
+  --quantization int8 --copy_files source.spm target.spm vocab.json tokenizer_config.json
+export QUERY_TRANSLATION_MODEL_DIR=~/models/opus-mt-es-en
+```
 
 ## Documentación (Swagger)
 
