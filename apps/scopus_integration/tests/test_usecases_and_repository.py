@@ -8,7 +8,9 @@ import requests
 from django.test import SimpleTestCase, TestCase
 
 from apps.scopus_integration.application.services.search_scopus_service import (
+    SCOPUS_TIMEOUT_SECONDS,
     RetrieveScopusData,
+    ScopusUnavailableError,
 )
 from apps.scopus_integration.application.usecases.generate_corpus_usecase import (
     GenerateCorpusUseCase,
@@ -232,6 +234,28 @@ class RetrieveScopusDataTests(SimpleTestCase):
 
         self.assertEqual(result, {"search-results": {}})
 
+    def test_retrieve_data_propaga_el_error_de_la_peticion(self):
+        # Before, the error was printed and None returned, which surfaced as
+        # "'NoneType' object is not subscriptable".
+        with patch(
+            "apps.scopus_integration.application.services."
+            "search_scopus_service.CustomRequest"
+        ) as mock_request_cls:
+            mock_request_cls.return_value.do_get.side_effect = Exception("401")
+            with self.assertRaisesRegex(Exception, "401"):
+                RetrieveScopusData().retrieve_data()
+
+    def test_usa_timeout_en_la_peticion(self):
+        with patch(
+            "apps.scopus_integration.application.services."
+            "search_scopus_service.CustomRequest"
+        ) as mock_request_cls:
+            RetrieveScopusData()
+
+        self.assertEqual(
+            mock_request_cls.call_args.kwargs["timeout"], SCOPUS_TIMEOUT_SECONDS
+        )
+
     def test_get_total_articles_extrae_total_results(self):
         service = RetrieveScopusData()
         service.retrieve_data = MagicMock(
@@ -240,16 +264,40 @@ class RetrieveScopusDataTests(SimpleTestCase):
             }
         )
 
-        self.assertEqual(service.get_total_articles_from_scopus(), "42")
+        with patch.dict(RetrieveScopusData.HEADERS, {"X-ELS-APIKey": "key"}):
+            self.assertEqual(service.get_total_articles_from_scopus(), 42)
+
+    def test_get_total_articles_sin_api_key_no_llama_a_scopus(self):
+        service = RetrieveScopusData()
+        service.retrieve_data = MagicMock()
+
+        with patch.dict(RetrieveScopusData.HEADERS, {"X-ELS-APIKey": None}):
+            with self.assertRaises(ScopusUnavailableError) as ctx:
+                service.get_total_articles_from_scopus()
+
+        self.assertEqual(ctx.exception.reason, "missing_api_key")
+        service.retrieve_data.assert_not_called()
 
     def test_get_total_articles_error_se_envuelve(self):
         service = RetrieveScopusData()
         service.retrieve_data = MagicMock(side_effect=RuntimeError("boom"))
 
-        with self.assertRaises(Exception) as ctx:
-            service.get_total_articles_from_scopus()
+        with patch.dict(RetrieveScopusData.HEADERS, {"X-ELS-APIKey": "key"}):
+            with self.assertRaises(ScopusUnavailableError) as ctx:
+                service.get_total_articles_from_scopus()
 
+        self.assertEqual(ctx.exception.reason, "request_failed")
         self.assertIn("Error getting total articles", str(ctx.exception))
+
+    def test_get_total_articles_respuesta_invalida(self):
+        service = RetrieveScopusData()
+        service.retrieve_data = MagicMock(return_value={"service-error": {}})
+
+        with patch.dict(RetrieveScopusData.HEADERS, {"X-ELS-APIKey": "key"}):
+            with self.assertRaises(ScopusUnavailableError) as ctx:
+                service.get_total_articles_from_scopus()
+
+        self.assertEqual(ctx.exception.reason, "invalid_response")
 
 
 class GenerateCorpusUseCaseTests(SimpleTestCase):
