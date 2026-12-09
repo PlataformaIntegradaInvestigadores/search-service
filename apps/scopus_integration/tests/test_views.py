@@ -16,6 +16,9 @@ from rest_framework.test import APIRequestFactory as BaseAPIRequestFactory
 from rest_framework.test import APITestCase
 
 import apps.scopus_integration.infrastructure.api.v1.views.etl_views as etl_views_module
+from apps.scopus_integration.application.services.search_scopus_service import (
+    ScopusUnavailableError,
+)
 from apps.scopus_integration.infrastructure.api.v1.views.corpus_modeling_views import (
     GenerateCorpusView,
 )
@@ -303,7 +306,7 @@ class DashboardInformationViewSetTests(APITestCase):
             patch.object(
                 DashboardInformationViewSet,
                 "retrieve_scopus_data",
-                MagicMock(get_total_articles_from_scopus=MagicMock(return_value="60")),
+                MagicMock(get_total_articles_from_scopus=MagicMock(return_value=60)),
             ),
         ):
             response = self._view({"get": "get_articles_comparator"})(request)
@@ -311,6 +314,47 @@ class DashboardInformationViewSetTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["total_centinela"], 50)
         self.assertEqual(response.data["total_scopus"], 60)
+        self.assertIsNone(response.data["scopus_unavailable"])
+
+    def test_get_articles_comparator_sin_scopus_devuelve_el_total_local(self):
+        request = APIRequestFactory().get(
+            "/dashboard/information/get_articles_comparator/"
+        )
+        with (
+            patch.object(
+                DashboardInformationViewSet,
+                "article_service",
+                MagicMock(articles_count=MagicMock(return_value=50)),
+            ),
+            patch.object(
+                DashboardInformationViewSet,
+                "retrieve_scopus_data",
+                MagicMock(
+                    get_total_articles_from_scopus=MagicMock(
+                        side_effect=ScopusUnavailableError("missing_api_key")
+                    )
+                ),
+            ),
+        ):
+            response = self._view({"get": "get_articles_comparator"})(request)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["total_centinela"], 50)
+        self.assertIsNone(response.data["total_scopus"])
+        self.assertEqual(response.data["scopus_unavailable"], "missing_api_key")
+
+    def test_get_articles_comparator_error_de_neo4j_retorna_400(self):
+        request = APIRequestFactory().get(
+            "/dashboard/information/get_articles_comparator/"
+        )
+        with patch.object(
+            DashboardInformationViewSet,
+            "article_service",
+            MagicMock(articles_count=MagicMock(side_effect=RuntimeError("neo4j"))),
+        ):
+            response = self._view({"get": "get_articles_comparator"})(request)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     def test_tfidf_model_corpus(self):
         request = APIRequestFactory().get("/dashboard/information/tfidf_model_corpus/")

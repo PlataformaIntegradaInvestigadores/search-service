@@ -1,3 +1,5 @@
+import logging
+
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -12,6 +14,7 @@ from apps.scopus_integration.application.services.model_corpus_observer_service 
 )
 from apps.scopus_integration.application.services.search_scopus_service import (
     RetrieveScopusData,
+    ScopusUnavailableError,
 )
 from apps.search_engine.application.services.affiliation_service import (
     AffiliationService,
@@ -19,6 +22,8 @@ from apps.search_engine.application.services.affiliation_service import (
 from apps.search_engine.application.services.article_service import ArticleService
 from apps.search_engine.application.services.author_service import AuthorService
 from apps.search_engine.application.services.topic_service import TopicService
+
+logger = logging.getLogger("django")
 
 
 class DashboardInformationViewSet(viewsets.ViewSet):
@@ -58,18 +63,23 @@ class DashboardInformationViewSet(viewsets.ViewSet):
     def get_articles_comparator(self, request, *args, **kwargs):
         try:
             total_articles_centinela = self.article_service.articles_count()
-            total_articles_scopus = (
-                self.retrieve_scopus_data.get_total_articles_from_scopus()
-            )
-            return Response(
-                {
-                    "total_centinela": total_articles_centinela,
-                    "total_scopus": int(total_articles_scopus),
-                },
-                status=status.HTTP_200_OK,
-            )
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        # Scopus is an external count: when it is unreachable or has no API key,
+        # the Centinela total still answers and `scopus_unavailable` says why.
+        body = {
+            "total_centinela": total_articles_centinela,
+            "total_scopus": None,
+            "scopus_unavailable": None,
+        }
+        try:
+            body["total_scopus"] = (
+                self.retrieve_scopus_data.get_total_articles_from_scopus()
+            )
+        except ScopusUnavailableError as e:
+            logger.warning("Scopus total unavailable: %s", e)
+            body["scopus_unavailable"] = e.reason
+        return Response(body, status=status.HTTP_200_OK)
 
     @extend_schema(
         summary="Verify if model and corpus paths exist",
