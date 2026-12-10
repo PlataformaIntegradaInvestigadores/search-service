@@ -8,6 +8,7 @@ from apps.search_engine.application.utils.tfidf import Model
 def _make_model(model_type="article", fake_model=None):
     Model._nlp = None
     Model._kw_model = None
+    Model._models.clear()
     with (
         patch(
             "apps.search_engine.application.utils.tfidf.open",
@@ -25,6 +26,12 @@ def _make_model(model_type="article", fake_model=None):
 
 
 class ModelLoadTests(SimpleTestCase):
+    def setUp(self):
+        Model._models.clear()
+
+    def tearDown(self):
+        Model._models.clear()
+
     def test_load_model_rejects_non_string_type(self):
         with self.assertRaisesRegex(Exception, "Type must be a string"):
             _make_model(model_type=123)
@@ -100,6 +107,41 @@ class ModelLoadTests(SimpleTestCase):
             Model("article")
         mock_spacy_load.assert_called_once()
         mock_keybert.assert_called_once()
+
+    def test_pickle_is_loaded_once_per_path(self):
+        with (
+            patch(
+                "apps.search_engine.application.utils.tfidf.open",
+                mock_open(read_data=b""),
+            ) as mocked_open,
+            patch(
+                "apps.search_engine.application.utils.tfidf.pickle.load",
+                return_value={},
+            ) as mock_pickle_load,
+            patch("apps.search_engine.application.utils.tfidf.spacy.load"),
+            patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
+        ):
+            Model("article")
+            Model("author")
+            Model("topic")
+        # article and author share the TF-IDF index; topic has its own file.
+        self.assertEqual(mock_pickle_load.call_count, 2)
+        self.assertEqual(mocked_open.call_count, 2)
+
+    def test_failed_load_is_not_cached(self):
+        with (
+            patch(
+                "apps.search_engine.application.utils.tfidf.open",
+                side_effect=FileNotFoundError("nope"),
+            ),
+            patch("apps.search_engine.application.utils.tfidf.spacy.load"),
+            patch("apps.search_engine.application.utils.tfidf.KeyBERT"),
+            patch("apps.search_engine.application.utils.tfidf.get_query_translator"),
+        ):
+            with self.assertRaisesRegex(Exception, "nope"):
+                Model("article")
+        self.assertEqual(Model._models, {})
 
 
 class ModelQueryProcessingTests(SimpleTestCase):
@@ -192,3 +234,29 @@ class ModelRelevanceTests(SimpleTestCase):
         with patch.object(model, "preprocess_topic", return_value=["ai"]):
             result = model.get_most_relevant_docs_by_topic_v2("ai", 1)
         self.assertEqual(len(result), 1)
+
+    def test_scores_match_the_former_per_column_sum(self):
+        import numpy as np
+        import pandas as pd
+        from scipy.sparse import csr_matrix
+
+        dense = np.array(
+            [[0.0, 0.5, 0.0], [0.2, 0.0, 0.1], [0.0, 0.0, 0.0], [0.4, 0.3, 0.0]]
+        )
+        fake_model = {
+            "vocabulary": {"water": 0, "quality": 1, "soil": 2},
+            "matrix": csr_matrix(dense),
+            "indexes": ["d1", "d2", "d3", "d4"],
+        }
+        tokens = ["water", "quality", "water", "unknown"]
+        model = _make_model(fake_model=fake_model)
+        with patch.object(model, "preprocess_topic", return_value=tokens):
+            result = model.get_most_relevant_docs_by_topic_v2("q", None)
+
+        # Former implementation: one dense column per distinct token, divided by
+        # the number of known tokens counting repetitions (3 here).
+        summed = dense[:, 0] + dense[:, 1]
+        expected = pd.Series(summed / 3, index=fake_model["indexes"])
+        pd.testing.assert_series_equal(
+            result, expected.sort_values(ascending=False), check_names=False
+        )

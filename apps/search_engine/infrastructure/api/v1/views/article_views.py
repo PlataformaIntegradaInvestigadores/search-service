@@ -181,61 +181,24 @@ class ArticleViewSet(viewsets.ViewSet):
             most_relevant_articles_usecase = MostRelevantArticlesUseCase(
                 article_repository=self.article_service
             )
-            ranked_articles, years = most_relevant_articles_usecase.execute(
-                topic, page, size
+            paged_articles, dates, total_articles = (
+                most_relevant_articles_usecase.execute(
+                    topic,
+                    page,
+                    size,
+                    filter_years=custom_years,
+                    filter_type=custom_type,
+                )
             )
-            article_ids = [article["scopus_id"] for article in ranked_articles]
-            relevance_by_id = {
-                article["scopus_id"]: article["relevance"]
-                for article in ranked_articles
-            }
-
-            if custom_years:
-                filter_type = custom_type or "include"
-                filtered_articles = self.article_service.find_articles_by_filter_years(
-                    filter_type,
-                    custom_years,
-                    article_ids,
-                )
-                filtered_ids_set = {
-                    str(article.scopus_id) for article in filtered_articles
-                }
-                target_ids = [
-                    str(aid) for aid in article_ids if str(aid) in filtered_ids_set
-                ]
-            else:
-                target_ids = [str(aid) for aid in article_ids]
-
-            if target_ids:
-                matching_articles, _ = self.article_service.find_articles_by_ids(
-                    target_ids, 1, len(target_ids), order_by_date=False
-                )
-            else:
-                matching_articles = []
-
-            for article in matching_articles:
-                article["relevance"] = relevance_by_id.get(
-                    str(article["scopus_id"]), 0.0
-                )
-
-            matching_articles.sort(key=lambda x: x.get("relevance", 0.0), reverse=True)
-
-            total_articles = len(matching_articles)
-            start = (page - 1) * size
-            end = start + size
-            paged_articles = matching_articles[start:end]
 
             article_serializer = MostRelevantArticleResponseSerializer(
                 paged_articles, many=True
             )
-
-            # Agregar prints para depuración
-
-            years_data = [int(year.split("-")[0]) for year in years]
+            years_data = {int(date.split("-")[0]) for date in dates}
             return Response(
                 {
                     "data": article_serializer.data,
-                    "years": set(years_data),
+                    "years": years_data,
                     "total": total_articles,
                 },
                 status=status.HTTP_200_OK,

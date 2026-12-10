@@ -51,6 +51,11 @@ class ArticleRepository(ABC):
         pass
 
     @abstractmethod
+    def find_publication_dates_by_ids(self, ids: list[str]) -> dict[str, str | None]:
+        """Map each ID that exists in the graph to its publication date."""
+        pass
+
+    @abstractmethod
     def articles_count(self) -> int:
         pass
 

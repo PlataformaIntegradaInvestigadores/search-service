@@ -166,10 +166,6 @@ class ArticleViewSetTests(APITestCase):
             "apps.search_engine.infrastructure.api.v1.views.article_views.MostRelevantArticlesUseCase"
         ) as mock_usecase_cls:
             mock_usecase_cls.return_value.execute.return_value = (
-                [{"scopus_id": "1", "relevance": 0.9}],
-                ["2024-01-01"],
-            )
-            self.mock_service.find_articles_by_ids.return_value = (
                 [
                     {
                         "scopus_id": "1",
@@ -179,8 +175,10 @@ class ArticleViewSetTests(APITestCase):
                         "affiliation_count": 0,
                         "authors": [],
                         "affiliations": [],
+                        "relevance": 0.9,
                     }
                 ],
+                ["2024-01-01", "2023-06-01"],
                 1,
             )
             request = factory.post(
@@ -193,6 +191,10 @@ class ArticleViewSetTests(APITestCase):
             )(request)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data["total"], 1)
+        self.assertEqual(response.data["years"], {2024, 2023})
+        mock_usecase_cls.return_value.execute.assert_called_once_with(
+            "ai", 1, 10, filter_years=None, filter_type=None
+        )
 
     def test_article_count(self):
         with patch.object(ArticleCount, "article_service") as mock_service:
