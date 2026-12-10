@@ -1,8 +1,9 @@
 """Load the heavy search models in the background when a worker starts.
 
-SciBERT, KeyBERT and the embeddings take about a minute to load. They used to be
-loaded lazily on the first search of *each* Gunicorn worker, so users kept hitting
-~30 s requests after every restart (and got a 500 if the models were missing).
+SciBERT, KeyBERT, the embeddings and the TF-IDF index take about a minute to
+load. They used to be loaded lazily on the first search of *each* Gunicorn
+worker, so users kept hitting ~30 s requests after every restart (and got a 500
+if the models were missing).
 
 They are loaded from a background thread started right after the worker forks
 (see ``config/gunicorn.conf.py``), not before Gunicorn binds its port: the deploy
@@ -29,26 +30,57 @@ def preload_enabled() -> bool:
     )
 
 
+# Spanish and longer than three words, so the warm-up goes through every step of
+# the TF-IDF query pipeline: language detection, translation, KeyBERT and spaCy.
+_TFIDF_WARMUP_QUERY = "aprendizaje automatico para monitorear la calidad del agua"
+
+
+def _warm_tfidf_ranking() -> None:
+    """Load the TF-IDF index, spaCy and KeyBERT and run one throwaway ranking.
+
+    Relevant articles and authors use their own KeyBERT, spaCy and the index
+    pickle, not the LLM search singleton, so preloading that one left the first
+    TF-IDF query of each worker paying 5-15 s of lazy loading.
+    """
+    from apps.search_engine.application.utils.tfidf import Model
+
+    Model("article").get_most_relevant_docs_by_topic_v2(_TFIDF_WARMUP_QUERY, 1)
+
+
+def _load_llm_search() -> None:
+    from apps.search_engine.application.services.llm_search_service import (
+        LLMSearchService,
+    )
+
+    LLMSearchService()
+
+
+def _preload(name: str, load) -> bool:
+    try:
+        load()
+    except Exception:
+        logger.exception(
+            "No se pudieron precargar los modelos de %s; se cargarán en la primera "
+            "búsqueda",
+            name,
+        )
+        return False
+    logger.info("Modelos de %s precargados", name)
+    return True
+
+
 def preload_models() -> bool:
-    """Instantiate the LLM search singleton. Returns True when it is ready."""
+    """Load the TF-IDF ranking and the LLM search. True when both are ready.
+
+    Each one is tried even if the other fails: they serve different routes.
+    """
     if not preload_enabled():
         logger.info("Precarga de modelos desactivada (SEARCH_PRELOAD_MODELS)")
         return False
 
-    try:
-        from apps.search_engine.application.services.llm_search_service import (
-            LLMSearchService,
-        )
-
-        LLMSearchService()
-    except Exception:
-        logger.exception(
-            "No se pudieron precargar los modelos; se cargarán en la primera búsqueda"
-        )
-        return False
-
-    logger.info("Modelos de búsqueda precargados")
-    return True
+    tfidf_ready = _preload("ranking TF-IDF", _warm_tfidf_ranking)
+    llm_ready = _preload("búsqueda semántica", _load_llm_search)
+    return tfidf_ready and llm_ready
 
 
 def import_heavy_modules() -> None:
