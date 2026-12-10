@@ -2,6 +2,7 @@ import pickle
 from string import punctuation
 
 import nltk
+import numpy as np
 import pandas as pd
 import spacy
 from keybert import KeyBERT
@@ -24,6 +25,9 @@ class Model:
 
     _nlp = None
     _kw_model = None
+    # Loaded pickles by path. The article index is ~50 MB and was read from disk
+    # on every request; it only changes when the image is rebuilt.
+    _models: dict = {}
 
     @classmethod
     def get_nlp(cls):
@@ -57,8 +61,10 @@ class Model:
                 else root + "models/model-v11.0.pkl"
             )
 
-            with open(path, "rb") as fp:
-                return pickle.load(fp)
+            if path not in Model._models:
+                with open(path, "rb") as fp:
+                    Model._models[path] = pickle.load(fp)
+            return Model._models[path]
 
         except Exception as e:
             raise Exception(f"Error while loading model: {str(e)}") from e
@@ -112,20 +118,14 @@ class Model:
         if not valid_tokens:
             return pd.Series()
 
-        token_ids = [self.model["vocabulary"][token] for token in valid_tokens]
-        data = {
-            tokenId: [
-                item[0]
-                for item in self.model["matrix"]
-                .getcol(tokenId)
-                .sorted_indices()
-                .toarray()
-            ]
-            for tokenId in token_ids
-        }
-        df_result = pd.DataFrame(data=data, index=self.model["indexes"])
-
-        scores = df_result.sum(axis=1) / len(valid_tokens)
+        # Sum the columns of the distinct query tokens over every document, divided
+        # by the token count with repetitions, as the former per-column DataFrame
+        # did; slicing the sparse matrix avoids densifying one column per token.
+        token_ids = list(
+            dict.fromkeys(self.model["vocabulary"][token] for token in valid_tokens)
+        )
+        column_sums = np.asarray(self.model["matrix"][:, token_ids].sum(axis=1)).ravel()
+        scores = pd.Series(column_sums / len(valid_tokens), index=self.model["indexes"])
         return (
             scores.sort_values(ascending=False).head(author_size)
             if author_size

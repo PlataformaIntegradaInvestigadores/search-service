@@ -115,6 +115,13 @@ class ArticleServiceTests(TestCase):
         years = self.service.find_years_by_articles([article.scopus_id])
         self.assertIn("2021-01-01", years)
 
+    def test_find_publication_dates_by_ids_skips_unknown_ids(self):
+        article = make_article(publication_date="2021-01-01")
+        dates = self.service.find_publication_dates_by_ids(
+            [article.scopus_id, "not-in-graph"]
+        )
+        self.assertEqual(dates, {str(article.scopus_id): "2021-01-01"})
+
     def test_find_total_articles(self):
         make_article()
         self.assertGreaterEqual(self.service.find_total_articles(), 1)
@@ -179,6 +186,11 @@ class ArticleServiceTests(TestCase):
         with self._cypher_error():
             with self.assertRaisesRegex(Exception, "db down"):
                 self.service.find_years_by_articles(["1"])
+
+    def test_find_publication_dates_by_ids_wraps_db_errors(self):
+        with self._cypher_error():
+            with self.assertRaisesRegex(Exception, "db down"):
+                self.service.find_publication_dates_by_ids(["1"])
 
     def test_bulk_create_wraps_errors(self):
         with patch(

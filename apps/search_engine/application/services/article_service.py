@@ -145,6 +145,19 @@ class ArticleService(ArticleRepository):
         except Exception as e:
             raise Exception(f"Error getting years by articles: {e}") from e
 
+    def find_publication_dates_by_ids(self, ids: list[str]) -> dict[str, str | None]:
+        # Returns two properties instead of whole nodes: the relevance ranking can
+        # pass thousands of IDs and inflating every node was the slow part.
+        try:
+            query = (
+                "MATCH (a:Article) WHERE a.scopus_id IN $ids "
+                "RETURN a.scopus_id, a.publication_date"
+            )
+            results, _ = db.cypher_query(query, {"ids": [str(w) for w in ids]})
+            return {str(row[0]): row[1] for row in results}
+        except Exception as e:
+            raise Exception(f"Error getting publication dates by ids: {e}") from e
+
     def bulk_create(self, articles: list[dict]) -> list[Article]:
         try:
             return Article.get_or_create(*articles)
